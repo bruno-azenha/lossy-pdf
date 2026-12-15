@@ -1,3 +1,0 @@
-PyMuPDF>=1.23.0     # Renders pages and re-encodes them as JPEG (recommended method)
-pypdf>=4.0.0        # Fallback method: recompresses embedded images in place
-Pillow>=10.0.0      # Needed by pypdf to re-encode images, and by demo.py

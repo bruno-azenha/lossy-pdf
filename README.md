@@ -3,8 +3,10 @@
 Shrink a scanned PDF until it fits under an upload limit, without the file ever leaving your computer.
 
 ```bash
-python pdf_compressor.py passport.pdf --max-size 5MB
+lossy-pdf passport.pdf 5MB
 ```
+
+That writes `passport_compressed.pdf` next to the original, at the best quality that fits in 5 MB. The original is never touched.
 
 ## Why this exists
 
@@ -20,47 +22,59 @@ It is a personal tool, built for this one job. It works on any scanned PDF, but 
 
 ## Install
 
-Requires Python 3.9 or newer.
+You need Python 3.9 or newer. Then:
 
 ```bash
-git clone https://github.com/bruno-azenha/lossy-pdf.git
-cd lossy-pdf
-pip install -r requirements.txt
+pip install lossy-pdf
+```
+
+That gives you a `lossy-pdf` command. If you use [uv](https://docs.astral.sh/uv/), you can skip installing and run it directly:
+
+```bash
+uvx lossy-pdf passport.pdf 5MB
 ```
 
 ## Usage
 
-The compression is lossy: image quality is permanently reduced. The original file is never modified, so keep it.
-
 ```bash
-# Best quality that fits within a size limit; writes compressed_passport.pdf next to the input
-python pdf_compressor.py passport.pdf --max-size 5MB
+# Shrink it. Writes passport_compressed.pdf next to the original
+lossy-pdf passport.pdf
 
-# Or pick a fixed level, and choose the output path
-python pdf_compressor.py passport.pdf -l high -o small.pdf
+# Shrink it to fit a limit, at the best quality that fits
+lossy-pdf passport.pdf 5MB
 
-# Compress every PDF in a directory
-python pdf_compressor.py -d ./scans -o ./scans_compressed --max-size 2MB
-
-# See which libraries are installed
-python pdf_compressor.py --check-deps
+# Several files, or a whole folder
+lossy-pdf passport.pdf visa.pdf 2MB
+lossy-pdf ./scans 2MB
 ```
+
+On macOS you can type `lossy-pdf ` and drag the file from Finder into the terminal window instead of typing its path.
+
+The compression is lossy: the copy has lower image quality than the original. Open it and check that it is readable before you submit it.
+
+### What it will not do
+
+- **Overwrite your original.** It always writes a new file, and refuses if you point the output at the input.
+- **Hand back a bigger file.** If compressing would make a PDF larger, as happens with text-only PDFs, the output is an unchanged copy.
+- **Upload anything.** There is no network code in it.
+- **Fail quietly.** A password-protected PDF, a file that is not a PDF, or a size it cannot reach each gets a plain message and a non-zero exit code.
+
+### All options
 
 | Option | Meaning |
 | --- | --- |
-| `--max-size` | Target size per file, such as `5MB` or `800KB`. Overrides `--level` |
-| `-l, --level` | `low`, `medium` (default) or `high` compression |
-| `-o, --output` | Output file, or output directory in batch mode |
-| `-d, --directory` | Input directory for batch mode |
+| `--max-size` | Target size per file, such as `5MB` or `800KB`. Same as putting the size last. Overrides `--level` |
+| `-l, --level` | `low`, `medium` (default) or `high` compression, when no size is given |
+| `-o, --output` | Output file for one input, or output folder for several |
 | `-m, --method` | `auto` (default), `pymupdf` or `pypdf` |
-| `-v, --verbose` | Log each page as it is processed |
+| `-v, --verbose` | Show details for each step |
 | `--check-deps` | Report installed libraries and exit |
 
-The exit code is non-zero if any file fails.
+Files are named `<name>_compressed.pdf`. A folder is written to a sibling folder named `<folder>_compressed`.
 
 ### Fitting a size limit
 
-`--max-size` tries a range of settings and keeps the best-looking one that fits. Sizes are decimal (5MB is 5,000,000 bytes), so the result also fits a limit that was meant in the 1024-based sense.
+Giving a size tries a range of settings and keeps the best-looking one that fits. Sizes are decimal (5MB is 5,000,000 bytes), so the result also fits a limit that was meant in the 1024-based sense.
 
 - If the input already fits, it is copied unchanged.
 - If even the lowest setting is too big, the smallest result is still written, an error is logged and the exit code is non-zero. At that point the document has to be split into parts.
@@ -78,7 +92,7 @@ On an A4 page, those long edges correspond to roughly 205, 150 and 107 DPI. `med
 ### From Python
 
 ```python
-from pdf_compressor import PDFCompressor, parse_size
+from lossy_pdf import PDFCompressor, parse_size
 
 compressor = PDFCompressor()
 
@@ -104,7 +118,7 @@ Because every page becomes one image, selectable text and vector graphics are fl
 Results depend heavily on the source file.
 
 - My own multi-page phone scans of 16–25 MB came out about 75–78% smaller at a resolution equivalent to `medium`.
-- A PDF that is mostly text, or already well compressed, can come out *larger* at a fixed level with the PyMuPDF method. The tool warns when that happens.
+- A PDF that is mostly text, or already well compressed, has little to gain. When compressing would make it larger, the output is an unchanged copy.
 
 Not a good fit for:
 
@@ -112,22 +126,23 @@ Not a good fit for:
 - PDFs whose text needs to stay searchable (use `-m pypdf`)
 - scans with very fine detail you still need to read
 
-Always open the result and check that it is readable before you submit it.
-
 ## Demo
 
-`demo.py` generates synthetic scanned PDFs in the current directory, compresses them at each level and in batch mode, then offers to delete what it created.
+`demo.py` generates synthetic scanned PDFs in the current directory, compresses them at each level and as a folder, then offers to delete what it created. It needs a clone of this repository:
 
 ```bash
+git clone https://github.com/bruno-azenha/lossy-pdf.git
+cd lossy-pdf
+pip install .
 python demo.py
 ```
 
 ## Troubleshooting
 
-- **"No compression libraries available"**: run `pip install -r requirements.txt`.
-- **"PyMuPDF compression failed"**: the file may be password protected or corrupted. Try `-m pypdf`.
-- **Output is not much smaller**: try `-l high` or `--max-size`. Files that are already compressed have little left to remove.
+- **`lossy-pdf: command not found`**: the install did not put it on your PATH. Run it as `python -m lossy_pdf passport.pdf 5MB` instead.
+- **"Could not compress ..."**: the message says why. Password-protected PDFs need the password removed first; a corrupted file may still work with `-m pypdf`.
+- **Output is not much smaller**: give a size, or try `-l high`. Files that are already compressed have little left to remove.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/bruno-azenha/lossy-pdf/blob/main/LICENSE).

@@ -16,3 +16,6 @@ venv/
 # OS / editor
 .DS_Store
 .claude/
+build/
+dist/
+*.egg-info/

@@ -10,12 +10,15 @@ a sample PDF for testing purposes.
 import os
 import sys
 
-# Add current directory to path to import our compressor
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# Let the demo run from a clone without installing the package
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src'))
 
 try:
-    from pdf_compressor import PDFCompressor
-    import fitz  # PyMuPDF for creating test PDF
+    from lossy_pdf import PDFCompressor
+    try:
+        import pymupdf as fitz  # PyMuPDF for creating test PDF
+    except ImportError:
+        import fitz  # older PyMuPDF
     from PIL import Image, ImageDraw
     import io
 except ImportError as e:
@@ -187,11 +190,11 @@ def demo_command_line_usage():
     print()
 
     examples = [
-        ("Basic compression:", "python3 pdf_compressor.py sample_scanned_document.pdf"),
-        ("High compression:", "python3 pdf_compressor.py sample_scanned_document.pdf -l high -o tiny_document.pdf"),
-        ("Verbose output:", "python3 pdf_compressor.py sample_scanned_document.pdf -v"),
-        ("Force pypdf method:", "python3 pdf_compressor.py sample_scanned_document.pdf -m pypdf"),
-        ("Batch compress:", "python3 pdf_compressor.py -d test_pdfs -o compressed_pdfs -l medium"),
+        ("Basic compression:", "lossy-pdf sample_scanned_document.pdf"),
+        ("High compression:", "lossy-pdf sample_scanned_document.pdf -l high -o tiny_document.pdf"),
+        ("Verbose output:", "lossy-pdf sample_scanned_document.pdf -v"),
+        ("Force pypdf method:", "lossy-pdf sample_scanned_document.pdf -m pypdf"),
+        ("Batch compress:", "lossy-pdf test_pdfs -o compressed_pdfs -l medium"),
     ]
 
     for description, command in examples:
@@ -251,10 +254,10 @@ def main():
         print("You can now use it on your own scanned PDFs.")
         print()
         print("To compress your own PDFs:")
-        print("  python3 pdf_compressor.py your_file.pdf")
+        print("  lossy-pdf your_file.pdf")
         print()
         print("For help:")
-        print("  python3 pdf_compressor.py --help")
+        print("  lossy-pdf --help")
 
         # Ask if user wants to clean up
         print("\n" + "-"*60)

@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools >= 77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lossy-pdf"
+version = "0.1.0"
+description = "Shrink scanned PDFs until they fit under an upload limit, entirely on your own computer"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICEN[CS]E*"]
+authors = [{ name = "Bruno Azenha Gonçalves" }]
+requires-python = ">=3.9"
+keywords = ["pdf", "compression", "scanned documents", "passport", "privacy", "offline"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Graphics :: Graphics Conversion",
+    "Topic :: Utilities",
+]
+dependencies = [
+    "PyMuPDF>=1.23.0",  # Renders pages and re-encodes them as JPEG (default method)
+    "pypdf>=4.0.0",     # Fallback method: recompresses embedded images in place
+    "Pillow>=10.0.0",   # Needed by pypdf to re-encode images, and by demo.py
+]
+
+[project.urls]
+Homepage = "https://github.com/bruno-azenha/lossy-pdf"
+Issues = "https://github.com/bruno-azenha/lossy-pdf/issues"
+
+[project.scripts]
+lossy-pdf = "lossy_pdf:main"

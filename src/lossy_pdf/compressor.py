@@ -19,14 +19,17 @@ from typing import Dict, Any, Optional
 import logging
 
 try:
-    import fitz  # PyMuPDF
+    try:
+        import pymupdf as fitz  # PyMuPDF 1.24.3 and newer
+    except ImportError:
+        import fitz  # older PyMuPDF
     PYMUPDF_AVAILABLE = True
 except ImportError:
     PYMUPDF_AVAILABLE = False
 
 try:
     from pypdf import PdfWriter, PdfReader
-    from pypdf.errors import PdfReadError
+    from pypdf.errors import PdfReadError, DependencyError
     PYPDF_AVAILABLE = True
 except ImportError:
     PYPDF_AVAILABLE = False
@@ -46,6 +49,9 @@ SIZE_LADDER = [
     (2400, 75), (2400, 60), (2000, 60), (1750, 55), (1750, 45),
     (1500, 45), (1250, 40), (1250, 30), (1000, 30), (1000, 20),
 ]
+
+# At or below this long edge, small print starts to suffer
+LOW_DETAIL_DIMENSION = 1250
 
 _SIZE_UNITS = {'': 1, 'b': 1, 'k': 1000, 'kb': 1000, 'm': 1000**2, 'mb': 1000**2,
                'g': 1000**3, 'gb': 1000**3}
@@ -69,7 +75,7 @@ def parse_size(text: str) -> int:
 # Configure logging
 logging.basicConfig(
     level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s'
+    format='%(message)s'
 )
 logger = logging.getLogger(__name__)
 
@@ -84,6 +90,7 @@ class PDFCompressor:
             'compression_ratio': 0.0,
             'method_used': ''
         }
+        self._pages_with_text = 0
 
     def get_file_size(self, filepath: str) -> int:
         """Get file size in bytes."""
@@ -91,7 +98,10 @@ class PDFCompressor:
 
     def format_file_size(self, size_bytes: int) -> str:
         """Format file size in human-readable format (decimal units, as parse_size)."""
-        for unit in ['B', 'KB', 'MB', 'GB']:
+        if abs(size_bytes) < 1000:
+            return f"{size_bytes:.0f} B"
+        size_bytes /= 1000.0
+        for unit in ['KB', 'MB', 'GB']:
             if abs(size_bytes) < 1000.0:
                 return f"{size_bytes:.2f} {unit}"
             size_bytes /= 1000.0
@@ -142,16 +152,16 @@ class PDFCompressor:
             return False
 
         try:
-            logger.info(f"Compressing with PyMuPDF (max dimension: {max_dimension}px, quality: {jpeg_quality})")
+            logger.debug(f"Compressing with PyMuPDF (max dimension: {max_dimension}px, quality: {jpeg_quality})")
             pages_with_text = self._render_pymupdf(input_path, output_path, max_dimension, jpeg_quality)
-            self._warn_flattened_text(pages_with_text)
+            self._pages_with_text = pages_with_text
 
             self.compression_stats['method_used'] = 'PyMuPDF'
-            logger.info("PyMuPDF compression completed successfully")
+            logger.debug("PyMuPDF compression completed successfully")
             return True
 
         except Exception as e:
-            logger.error(f"PyMuPDF compression failed: {str(e)}")
+            logger.error(f"Could not compress {os.path.basename(input_path)}: {e}")
             return False
 
     def _render_pymupdf(self, input_path: str, output_path: str,
@@ -161,6 +171,10 @@ class PDFCompressor:
         new_doc = fitz.open()
         pages_with_text = 0
         try:
+            if not doc.is_pdf:
+                raise ValueError("this is not a PDF file")
+            if doc.needs_pass:
+                raise ValueError("the PDF is password protected; remove the password first")
             for page_num in range(len(doc)):
                 page = doc.load_page(page_num)
 
@@ -230,7 +244,7 @@ class PDFCompressor:
                 pages_with_text = self._render_pymupdf(input_path, tmp_path, max_dimension, jpeg_quality)
                 size = self.get_file_size(tmp_path)
                 attempts[mid] = (tmp_path, size)
-                logger.info(f"Tried {max_dimension}px at quality {jpeg_quality}: {self.format_file_size(size)}")
+                logger.info(f"  tried {max_dimension}px at quality {jpeg_quality}: {self.format_file_size(size)}")
                 if size <= max_size:
                     hi = mid - 1
                 else:
@@ -240,7 +254,7 @@ class PDFCompressor:
             # Nothing fitting means every step was too big, and the last one tried is the smallest
             chosen = min(fitting) if fitting else max(attempts)
             os.replace(attempts[chosen][0], output_path)
-            self._warn_flattened_text(pages_with_text)
+            self._pages_with_text = pages_with_text
 
             max_dimension, jpeg_quality = SIZE_LADDER[chosen]
             self.compression_stats['method_used'] = f'PyMuPDF ({max_dimension}px, quality {jpeg_quality})'
@@ -252,10 +266,15 @@ class PDFCompressor:
                     "Splitting the PDF into parts is the remaining option."
                 )
                 return False
+            if max_dimension <= LOW_DETAIL_DIMENSION:
+                logger.warning(
+                    "It took heavy compression to fit. Open the result and check "
+                    "that small print is still readable."
+                )
             return True
 
         except Exception as e:
-            logger.error(f"PyMuPDF compression failed: {str(e)}")
+            logger.error(f"Could not compress {os.path.basename(input_path)}: {e}")
             return False
         finally:
             for tmp_path, _ in attempts.values():
@@ -280,9 +299,15 @@ class PDFCompressor:
             return False
 
         try:
-            logger.info(f"Compressing with pypdf (quality: {image_quality})")
+            logger.debug(f"Compressing with pypdf (quality: {image_quality})")
 
-            reader = PdfReader(input_path)
+            try:
+                reader = PdfReader(input_path)
+            except DependencyError:
+                # pypdf asks for an extra library only to open encrypted files
+                raise ValueError("the PDF is password protected; remove the password first")
+            if reader.is_encrypted:
+                raise ValueError("the PDF is password protected; remove the password first")
             writer = PdfWriter()
 
             # Pages must belong to the writer before their content can be changed
@@ -304,21 +329,21 @@ class PDFCompressor:
                 logger.debug(f"Processed page {page_num + 1}/{total_pages}")
 
             # Remove duplicate objects and orphaned objects
-            writer.compress_identical_objects(remove_identicals=True, remove_orphans=True)
+            writer.compress_identical_objects()
 
             # Write the compressed PDF
             with open(output_path, 'wb') as output_file:
                 writer.write(output_file)
 
             self.compression_stats['method_used'] = 'pypdf'
-            logger.info("pypdf compression completed successfully")
+            logger.debug("pypdf compression completed successfully")
             return True
 
         except PdfReadError as e:
-            logger.error(f"PDF read error: {str(e)}")
+            logger.error(f"Could not read {os.path.basename(input_path)}: {e}")
             return False
         except Exception as e:
-            logger.error(f"pypdf compression failed: {str(e)}")
+            logger.error(f"Could not compress {os.path.basename(input_path)}: {e}")
             return False
 
     def compress_pdf(self, input_path: str, output_path: str,
@@ -340,8 +365,13 @@ class PDFCompressor:
             bool: Success status
         """
         if not os.path.exists(input_path):
-            logger.error(f"Input file does not exist: {input_path}")
+            logger.error(f"File not found: {input_path}")
             return False
+        if os.path.abspath(input_path) == os.path.abspath(output_path):
+            logger.error("The output would overwrite the original; choose a different output path")
+            return False
+
+        self._pages_with_text = 0
 
         # Record original file size
         self.compression_stats['original_size'] = self.get_file_size(input_path)
@@ -381,23 +411,27 @@ class PDFCompressor:
             return False
 
         if success and os.path.exists(output_path):
-            # Calculate compression statistics
-            self.compression_stats['compressed_size'] = self.get_file_size(output_path)
             original_size = self.compression_stats['original_size']
-            compressed_size = self.compression_stats['compressed_size']
 
+            # Never hand back a file bigger than the one we were given
+            if max_size is None and self.get_file_size(output_path) >= original_size:
+                shutil.copyfile(input_path, output_path)
+                self.compression_stats['method_used'] = 'none (already compact)'
+                logger.warning(
+                    f"{os.path.basename(input_path)} is already compact: compressing it would "
+                    "make it bigger, so the output is an unchanged copy"
+                )
+            else:
+                self._warn_flattened_text(self._pages_with_text)
+
+            compressed_size = self.get_file_size(output_path)
+            self.compression_stats['compressed_size'] = compressed_size
             if original_size > 0:
                 self.compression_stats['compression_ratio'] = (
                     (original_size - compressed_size) / original_size * 100
                 )
 
-            # Log results
-            self._log_compression_results()
-            if compressed_size >= original_size and max_size is None:
-                logger.warning(
-                    "Output is not smaller than the input; this PDF is probably "
-                    "already well compressed. Keep the original."
-                )
+            self._log_compression_results(input_path, output_path)
             return True
 
         return False
@@ -423,18 +457,18 @@ class PDFCompressor:
         }
         return params.get(level, params['medium'])
 
-    def _log_compression_results(self):
+    def _log_compression_results(self, input_path: str, output_path: str):
         """Log compression results."""
         stats = self.compression_stats
-        logger.info("=" * 50)
-        logger.info("COMPRESSION RESULTS")
-        logger.info("=" * 50)
-        logger.info(f"Method used: {stats['method_used']}")
-        logger.info(f"Original size: {self.format_file_size(stats['original_size'])}")
-        logger.info(f"Compressed size: {self.format_file_size(stats['compressed_size'])}")
-        logger.info(f"Space saved: {self.format_file_size(stats['original_size'] - stats['compressed_size'])}")
-        logger.info(f"Compression ratio: {stats['compression_ratio']:.1f}%")
-        logger.info("=" * 50)
+        ratio = stats['compression_ratio']
+        logger.info(
+            f"{os.path.basename(input_path)}: "
+            f"{self.format_file_size(stats['original_size'])} -> "
+            f"{self.format_file_size(stats['compressed_size'])} "
+            f"({abs(ratio):.0f}% {'smaller' if ratio >= 0 else 'larger'})"
+        )
+        logger.info(f"Saved as {output_path}")
+        logger.debug(f"Method used: {stats['method_used']}")
 
     def batch_compress(self, input_dir: str, output_dir: str,
                       compression_level: str = 'medium',
@@ -471,14 +505,14 @@ class PDFCompressor:
         total_original_size = 0
         total_compressed_size = 0
 
-        logger.info(f"Found {len(pdf_files)} PDF files to compress")
+        logger.debug(f"Found {len(pdf_files)} PDF files to compress")
 
         for filename in pdf_files:
             input_path = os.path.join(input_dir, filename)
             output_filename = f"compressed_{filename}"
             output_path = os.path.join(output_dir, output_filename)
 
-            logger.info(f"Processing: {filename}")
+            logger.debug(f"Processing: {filename}")
 
             success = self.compress_pdf(
                 input_path, output_path,
@@ -496,46 +530,46 @@ class PDFCompressor:
             total_savings = total_original_size - total_compressed_size
             total_ratio = (total_savings / total_original_size) * 100
 
-            logger.info("=" * 50)
-            logger.info("BATCH COMPRESSION SUMMARY")
-            logger.info("=" * 50)
-            logger.info(f"Files processed: {len(pdf_files)}")
-            logger.info(f"Successful: {sum(results.values())}")
-            logger.info(f"Failed: {len(pdf_files) - sum(results.values())}")
-            logger.info(f"Total original size: {self.format_file_size(total_original_size)}")
-            logger.info(f"Total compressed size: {self.format_file_size(total_compressed_size)}")
-            logger.info(f"Total space saved: {self.format_file_size(total_savings)}")
-            logger.info(f"Overall compression ratio: {total_ratio:.1f}%")
-            logger.info("=" * 50)
+            logger.info(
+                f"Folder done: {sum(results.values())} of {len(pdf_files)} files compressed, "
+                f"{self.format_file_size(total_original_size)} -> "
+                f"{self.format_file_size(total_compressed_size)} ({total_ratio:.0f}% smaller)"
+            )
 
         return results
 
 
-def check_dependencies():
-    """Check and report available dependencies."""
-    logger.info("Checking dependencies...")
+def check_dependencies(report_all: bool = True) -> bool:
+    """Check dependencies. Reports only problems unless report_all is set."""
+    found = logger.info if report_all else logger.debug
 
     if PYMUPDF_AVAILABLE:
-        logger.info("✓ PyMuPDF (fitz) is available - advanced compression supported")
+        found("ok       PyMuPDF - recommended method, needed for --max-size")
     else:
-        logger.warning("✗ PyMuPDF (fitz) not found - install with: pip install PyMuPDF")
+        logger.warning("missing  PyMuPDF - install with: pip install PyMuPDF")
 
     if PYPDF_AVAILABLE:
-        logger.info("✓ pypdf is available - basic compression supported")
+        found("ok       pypdf - fallback method that keeps text selectable")
     else:
-        logger.warning("✗ pypdf not found - install with: pip install pypdf")
+        found("missing  pypdf (optional) - install with: pip install pypdf")
 
     if PIL_AVAILABLE:
-        logger.info("✓ Pillow is available - image processing supported")
+        found("ok       Pillow - lets pypdf re-encode images")
     else:
-        logger.warning("✗ Pillow not found - install with: pip install Pillow")
+        found("missing  Pillow (optional) - install with: pip install Pillow")
 
     if not (PYMUPDF_AVAILABLE or PYPDF_AVAILABLE):
-        logger.error("No compression libraries available!")
-        logger.error("Please install at least one of: PyMuPDF, pypdf")
+        logger.error("Nothing to compress with. Run: pip install PyMuPDF")
         return False
 
     return True
+
+
+def default_output_path(input_file: str, output_dir: Optional[str] = None) -> str:
+    """passport.pdf -> passport_compressed.pdf, next to the input or in output_dir."""
+    path = Path(input_file)
+    folder = Path(output_dir) if output_dir else path.parent
+    return str(folder / f"{path.stem}_compressed.pdf")
 
 
 def _size_argument(text: str) -> int:
@@ -545,25 +579,38 @@ def _size_argument(text: str) -> int:
         raise argparse.ArgumentTypeError(str(e))
 
 
+def _pop_trailing_size(inputs: list) -> Optional[int]:
+    """Support `lossy-pdf passport.pdf 5MB`: a last argument that is a size, not a file."""
+    if len(inputs) < 2 or os.path.exists(inputs[-1]) or not inputs[-1][-1:].isalpha():
+        return None
+    try:
+        size = parse_size(inputs[-1])
+    except ValueError:
+        return None
+    inputs.pop()
+    return size
+
+
 def main():
     """Main function with command-line interface."""
     parser = argparse.ArgumentParser(
-        description="Compress PDF files containing scanned images",
+        description="Shrink scanned PDFs on your own computer. Originals are never modified.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  %(prog)s input.pdf                          # Compress with default settings
-  %(prog)s input.pdf -o compressed.pdf       # Specify output file
-  %(prog)s input.pdf -l high                 # High compression
-  %(prog)s input.pdf --max-size 5MB          # Best quality that fits in 5 MB
-  %(prog)s -d /path/to/pdfs -o /path/out     # Batch compress directory
-  %(prog)s input.pdf -m pypdf                # Force specific method
+  %(prog)s passport.pdf                  # Writes passport_compressed.pdf next to it
+  %(prog)s passport.pdf 5MB              # Best quality that fits in 5 MB
+  %(prog)s a.pdf b.pdf 2MB               # Several files at once
+  %(prog)s ./scans                       # Every PDF in a folder
+  %(prog)s passport.pdf -l high -o small.pdf
         """
     )
 
-    parser.add_argument('input', nargs='?', help='Input PDF file or directory')
-    parser.add_argument('-o', '--output', help='Output file or directory')
-    parser.add_argument('-d', '--directory', help='Input directory for batch processing')
+    parser.add_argument('inputs', nargs='*', metavar='INPUT',
+                       help='PDF files or folders. A size at the end (5MB) works like --max-size')
+    parser.add_argument('-o', '--output',
+                       help='Output file (one input) or output folder (several inputs)')
+    parser.add_argument('-d', '--directory', help='Folder of PDFs (same as passing it as INPUT)')
     parser.add_argument('-l', '--level',
                        choices=['low', 'medium', 'high'],
                        default='medium',
@@ -576,81 +623,79 @@ Examples:
                        help='Target size per file, e.g. 5MB. Uses the best quality '
                             'that fits and ignores --level')
     parser.add_argument('-v', '--verbose', action='store_true',
-                       help='Enable verbose logging')
+                       help='Show details for each step')
     parser.add_argument('--check-deps', action='store_true',
-                       help='Check available dependencies and exit')
+                       help='Check installed libraries and exit')
 
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
 
-    # Set logging level
     if args.verbose:
         logging.getLogger().setLevel(logging.DEBUG)
 
-    # Check dependencies
     if args.check_deps:
-        check_dependencies()
-        return
+        sys.exit(0 if check_dependencies() else 1)
 
-    if not check_dependencies():
-        sys.exit(1)
+    inputs = list(args.inputs)
+    if args.directory:
+        inputs.append(args.directory)
+    if args.max_size is None:
+        args.max_size = _pop_trailing_size(inputs)
 
-    # Validate arguments
-    if not args.input and not args.directory:
-        parser.error("Please specify input file or use -d for directory")
+    if not inputs:
+        parser.print_help()
+        sys.exit(2)
     if args.max_size and args.method == 'pypdf':
         parser.error("--max-size needs the PyMuPDF method; drop -m pypdf")
 
-    # Initialize compressor
+    missing = [path for path in inputs if not os.path.exists(path)]
+    if missing:
+        for path in missing:
+            logger.error(f"File not found: {path}")
+        sys.exit(1)
+
+    if not check_dependencies(report_all=False):
+        sys.exit(1)
+
+    # With one file, -o names the output file. Otherwise it names a folder.
+    single_file = len(inputs) == 1 and not os.path.isdir(inputs[0])
+    output_dir = None
+    if args.output and (not single_file or os.path.isdir(args.output)):
+        output_dir = args.output
+        os.makedirs(output_dir, exist_ok=True)
+
     compressor = PDFCompressor()
+    failed = 0
 
     try:
-        if args.directory or (args.input and os.path.isdir(args.input)):
-            # Batch processing
-            input_dir = args.directory or args.input
-            output_dir = args.output or f"{input_dir}_compressed"
-
-            logger.info(f"Batch compressing PDFs from: {input_dir}")
-            logger.info(f"Output directory: {output_dir}")
-
-            results = compressor.batch_compress(
-                input_dir, output_dir,
-                args.level, args.method, args.max_size
-            )
-
-            # Exit with error code if any files failed
-            if not all(results.values()):
-                sys.exit(1)
-
-        else:
-            # Single file processing
-            input_file = args.input
-
-            if args.output:
-                output_file = args.output
+        for path in inputs:
+            if os.path.isdir(path):
+                target_dir = output_dir or f"{os.path.normpath(path)}_compressed"
+                results = compressor.batch_compress(
+                    path, target_dir,
+                    args.level, args.method, args.max_size
+                )
+                failed += sum(1 for ok in results.values() if not ok)
+            elif not single_file and Path(path).stem.endswith('_compressed'):
+                logger.info(f"Skipping {path}: it is already a compressed copy")
             else:
-                # Generate output filename
-                input_path = Path(input_file)
-                output_file = str(input_path.parent / f"compressed_{input_path.name}")
-
-            logger.info(f"Compressing: {input_file}")
-            logger.info(f"Output: {output_file}")
-
-            success = compressor.compress_pdf(
-                input_file, output_file,
-                args.level, args.method, args.max_size
-            )
-
-            if not success:
-                logger.error("Compression failed")
-                sys.exit(1)
-
-            logger.info("Compression completed successfully!")
+                if single_file and args.output and not output_dir:
+                    output_file = args.output
+                else:
+                    output_file = default_output_path(path, output_dir)
+                if not compressor.compress_pdf(
+                    path, output_file,
+                    args.level, args.method, args.max_size
+                ):
+                    failed += 1
 
     except KeyboardInterrupt:
-        logger.info("Compression cancelled by user")
+        logger.info("Cancelled")
         sys.exit(1)
     except Exception as e:
         logger.error(f"Unexpected error: {str(e)}")
+        sys.exit(1)
+
+    if failed:
         sys.exit(1)
 
 
