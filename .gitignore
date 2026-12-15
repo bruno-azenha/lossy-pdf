@@ -1,0 +1,18 @@
+# PDFs are inputs/outputs of the tool, never source. Keeps personal scans out of the repo.
+*.pdf
+
+# Demo output directories
+test_pdfs/
+compressed_pdfs/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+
+# OS / editor
+.DS_Store
+.claude/
