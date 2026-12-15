@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lossy-pdf"
-version = "0.1.0"
+version = "0.2.0"
 description = "Shrink scanned PDFs until they fit under an upload limit, entirely on your own computer"
 readme = "README.md"
 license = "MIT"
@@ -22,10 +22,12 @@ classifiers = [
     "Topic :: Utilities",
 ]
 dependencies = [
-    "PyMuPDF>=1.23.0",  # Renders pages and re-encodes them as JPEG (default method)
-    "pypdf>=4.0.0",     # Fallback method: recompresses embedded images in place
-    "Pillow>=10.0.0",   # Needed by pypdf to re-encode images, and by demo.py
+    "pypdfium2>=5.0,<6",  # Renders pages and writes the new PDF (PDFium, the engine in Chrome)
+    "Pillow>=10.0.0",     # Encodes each rendered page as a JPEG
 ]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
 
 [project.urls]
 Homepage = "https://github.com/bruno-azenha/lossy-pdf"
@@ -33,3 +35,6 @@ Issues = "https://github.com/bruno-azenha/lossy-pdf/issues"
 
 [project.scripts]
 lossy-pdf = "lossy_pdf:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -28,7 +28,9 @@ You need Python 3.9 or newer. Then:
 pip install lossy-pdf
 ```
 
-That gives you a `lossy-pdf` command. If you use [uv](https://docs.astral.sh/uv/), you can skip installing and run it directly:
+That gives you a `lossy-pdf` command. It is a download of about 9 MB, because it needs only [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) and [Pillow](https://python-pillow.org/).
+
+If you use [uv](https://docs.astral.sh/uv/), you can skip installing and run it directly:
 
 ```bash
 uvx lossy-pdf passport.pdf 5MB
@@ -66,11 +68,10 @@ The compression is lossy: the copy has lower image quality than the original. Op
 | `--max-size` | Target size per file, such as `5MB` or `800KB`. Same as putting the size last. Overrides `--level` |
 | `-l, --level` | `low`, `medium` (default) or `high` compression, when no size is given |
 | `-o, --output` | Output file for one input, or output folder for several |
-| `-m, --method` | `auto` (default), `pymupdf` or `pypdf` |
 | `-v, --verbose` | Show details for each step |
-| `--check-deps` | Report installed libraries and exit |
+| `--version` | Print the version and exit |
 
-Files are named `<name>_compressed.pdf`. A folder is written to a sibling folder named `<folder>_compressed`.
+Files are named `<name>_compressed.pdf`. A folder's files go to a sibling folder named `<folder>_compressed`.
 
 ### Fitting a size limit
 
@@ -81,11 +82,11 @@ Giving a size tries a range of settings and keeps the best-looking one that fits
 
 ### Fixed levels
 
-| Level | Page long edge (PyMuPDF) | JPEG quality (PyMuPDF) | Image quality (pypdf) |
-| --- | --- | --- | --- |
-| `low` | 2400 px | 70 | 85 |
-| `medium` | 1750 px | 50 | 75 |
-| `high` | 1250 px | 30 | 60 |
+| Level | Page long edge | JPEG quality |
+| --- | --- | --- |
+| `low` | 2400 px | 70 |
+| `medium` | 1750 px | 50 |
+| `high` | 1250 px | 30 |
 
 On an A4 page, those long edges correspond to roughly 205, 150 and 107 DPI. `medium` keeps ordinary printed text readable; `high` is for when size matters more than small print.
 
@@ -98,49 +99,47 @@ compressor = PDFCompressor()
 
 compressor.compress_pdf("passport.pdf", "small.pdf", max_size=parse_size("5MB"))
 compressor.compress_pdf("passport.pdf", "small.pdf", compression_level="high")
-print(compressor.compression_stats)
+print(compressor.compression_stats)  # sizes in bytes, percentage saved, settings used
 
 results = compressor.batch_compress("./scans", "./scans_compressed", compression_level="medium")
 ```
 
 ## How it works
 
-There are two methods. `auto` uses PyMuPDF when it is installed and pypdf otherwise.
-
-**PyMuPDF (default).** Each page is rendered to a JPEG with a fixed long edge in pixels, and placed on a new page of the same dimensions as the original. The pixel size is independent of the page's size in points, so oddly sized phone scans come out at the same resolution as A4 ones. A scanned page is never rendered above the resolution of the scan itself.
+Each page is rendered to a JPEG with a fixed long edge in pixels, and placed on a new page of the same dimensions as the original. The pixel size is independent of the page's size in points, so oddly sized phone scans come out at the same resolution as A4 ones. A scanned page is never rendered above the resolution of the scan itself.
 
 Because every page becomes one image, selectable text and vector graphics are flattened, and links, bookmarks and form fields are dropped. The tool warns when a file contained selectable text.
 
-**pypdf.** Embedded images are re-encoded in place at a lower JPEG quality, without changing their pixel dimensions. Text, vectors and document structure are preserved, and the size reduction is smaller. Use `-m pypdf` for documents that mix real text with images. It does not support `--max-size`.
+Rendering is done by PDFium, the PDF engine inside Chrome, through pypdfium2. Pillow encodes the JPEGs.
 
 ## What to expect
 
 Results depend heavily on the source file.
 
-- My own multi-page phone scans of 16–25 MB came out about 75–78% smaller at a resolution equivalent to `medium`.
+- A 24-page phone scan of my passport, 36 MB, came out at 3.9 MB with the default `medium` level (89% smaller) and 1.5 MB with `high`. Asking for `5MB` gave 4.2 MB. Each run took about 3 seconds.
 - A PDF that is mostly text, or already well compressed, has little to gain. When compressing would make it larger, the output is an unchanged copy.
 
 Not a good fit for:
 
 - documents where the original image quality must be kept
-- PDFs whose text needs to stay searchable (use `-m pypdf`)
+- PDFs whose text needs to stay selectable or searchable
 - scans with very fine detail you still need to read
 
-## Demo
+## Development
 
-`demo.py` generates synthetic scanned PDFs in the current directory, compresses them at each level and as a folder, then offers to delete what it created. It needs a clone of this repository:
+The tests generate their own sample scans, so no documents are needed:
 
 ```bash
 git clone https://github.com/bruno-azenha/lossy-pdf.git
 cd lossy-pdf
-pip install .
-python demo.py
+pip install -e ".[test]"
+pytest
 ```
 
 ## Troubleshooting
 
 - **`lossy-pdf: command not found`**: the install did not put it on your PATH. Run it as `python -m lossy_pdf passport.pdf 5MB` instead.
-- **"Could not compress ..."**: the message says why. Password-protected PDFs need the password removed first; a corrupted file may still work with `-m pypdf`.
+- **"Could not compress ..."**: the message says why. Password-protected PDFs need the password removed first.
 - **Output is not much smaller**: give a size, or try `-l high`. Files that are already compressed have little left to remove.
 
 ## License
